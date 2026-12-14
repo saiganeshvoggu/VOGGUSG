@@ -13,9 +13,10 @@ export type FormState = { ok?: boolean; message?: string };
 
 const fail = (message: string): FormState => ({ ok: false, message });
 const describe = (e: z.ZodError) => e.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join(". ");
+// Database and storage errors can reveal schema details, so they are only logged.
 const dbFail = (what: string, error: { message: string }) => {
-  console.error(what, error.message);
-  return fail(`${what} failed. ${error.message}`);
+  console.error(`${what} failed:`, error);
+  return fail(`${what} failed. Try again, and check the server logs if it keeps happening.`);
 };
 function published(message: string): FormState {
   revalidatePath("/", "layout");
@@ -28,7 +29,9 @@ export async function login(_: FormState, form: FormData): Promise<FormState> {
   if (!isSupabaseConfigured) return fail("Supabase is not configured. See README.md.");
   const parsed = loginSchema.safeParse(Object.fromEntries(form));
   if (!parsed.success) return fail("Enter your email and password.");
-  const byIp = await allow(`login:${await clientKey()}`, 5, 900);
+  const visitor = await clientKey();
+  if (!visitor) return fail("Sign-in is temporarily unavailable. Check the server configuration.");
+  const byIp = await allow(`login:${visitor}`, 5, 900);
   if (!byIp || !(await allow("login:all", 100, 900))) return fail("Too many attempts. Wait 15 minutes and try again.");
 
   const db = await sessionClient();
@@ -66,6 +69,12 @@ async function readUpload(form: FormData, allowed: string[]) {
   return { bytes, type };
 }
 
+/** Best-effort removal of files nothing points to. A failure is logged and never shown to the user. */
+async function discard(db: Awaited<ReturnType<typeof requireAdmin>>, bucket: "resume" | "media", path: string) {
+  const { error } = await db.storage.from(bucket).remove([path]);
+  if (error) console.error(`Could not remove unused file ${bucket}/${path}:`, error);
+}
+
 export async function uploadResume(_: FormState, form: FormData): Promise<FormState> {
   const db = await requireAdmin();
   const upload = await readUpload(form, ["pdf"]);
@@ -76,9 +85,12 @@ export async function uploadResume(_: FormState, form: FormData): Promise<FormSt
   const path = `${randomUUID()}.pdf`;
   const { error } = await db.storage.from("resume").upload(path, upload.bytes, { contentType: upload.type.mime });
   if (error) return dbFail("Upload", error);
-  const { error: saveError } = await db.from("site_settings").update({ resume_path: path }).eq("id", 1);
-  if (saveError) return dbFail("Saving", saveError);
-  if (current.resume_path) await db.storage.from("resume").remove([current.resume_path]);
+  const { data: saved, error: saveError } = await db.from("site_settings").update({ resume_path: path }).eq("id", 1).select("id");
+  if (saveError || !saved.length) {
+    await discard(db, "resume", path);
+    return dbFail("Saving", saveError ?? { message: "No settings row was updated." });
+  }
+  if (current.resume_path) await discard(db, "resume", current.resume_path);
   return published("Resume replaced.");
 }
 
@@ -121,8 +133,12 @@ export async function addImage(projectId: string, _: FormState, form: FormData):
   const path = `${projectId}/${randomUUID()}.${upload.type.ext}`;
   const { error } = await db.storage.from("media").upload(path, upload.bytes, { contentType: upload.type.mime });
   if (error) return dbFail("Upload", error);
-  const { error: saveError } = await db.from("projects").update({ images: [...images, path] }).eq("id", projectId);
-  return saveError ? dbFail("Saving", saveError) : published("Image added.");
+  const { data: saved, error: saveError } = await db.from("projects").update({ images: [...images, path] }).eq("id", projectId).select("id");
+  if (saveError || !saved.length) {
+    await discard(db, "media", path);
+    return dbFail("Saving", saveError ?? { message: "No project row was updated." });
+  }
+  return published("Image added.");
 }
 
 export async function removeImage(projectId: string, path: string): Promise<FormState> {

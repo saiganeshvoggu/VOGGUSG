@@ -36,7 +36,7 @@ Without Supabase variables the public site runs from `src/lib/seed.ts`; the cont
 | `NEXT_PUBLIC_SUPABASE_URL` | Yes | |
 | `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Yes | Public; Row Level Security protects data |
 | `SUPABASE_SERVICE_ROLE_KEY` | Yes | **Secret.** Server only |
-| `IP_HASH_SALT` | Yes | Any long random string |
+| `IP_HASH_SALT` | Yes | Random, at least 32 characters. Sign-in and the contact form are refused in production without it |
 | `RESEND_API_KEY`, `CONTACT_NOTIFY_EMAIL` | No | Email alerts. Messages are always visible in `/admin/messages` |
 | `CONTACT_FROM_EMAIL` | No | Needs a domain verified in Resend. The default sender only delivers to your Resend account email |
 

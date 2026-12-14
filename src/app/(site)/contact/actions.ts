@@ -26,6 +26,7 @@ export async function sendMessage(_: ContactState, form: FormData): Promise<Cont
   if (!db) return fail("The form is not connected yet. Please email me directly instead.");
 
   const visitor = await clientKey();
+  if (!visitor) return fail("The form is temporarily unavailable. Please email me directly.");
   // Per visitor first, then a global cap against distributed spam.
   if (!(await allow(`contact:${visitor}`, 3, 3600)) || !(await allow("contact:all", 50, 3600))) {
     return fail("Too many messages right now. Try again later or email me directly.");
